@@ -1,0 +1,25 @@
+# Datos crudos de Freddie Mac (pesados y con términos de uso propios: no se suben)
+data/raw/
+# Datos intermedios grandes
+data/processed/*.parquet
+*.parquet
+
+# Entorno virtual y caches de Python
+.venv/
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+
+# Archivos del sistema / editores
+.DS_Store
+Thumbs.db
+.vscode/
+
+# Salida grande y regenerable del Monte Carlo (notebook 07)
+data/processed/mc_perdidas_escenarios.csv
+
+# Datos para Power BI (nivel prestamo, derivados de Freddie Mac): se regeneran con src/exportar_powerbi.py
+powerbi/data/
+# El .pbix guarda una copia de los datos: no se versiona (usar capturas o formato .pbip sin cache)
+*.pbix
+powerbi/respaldo/
