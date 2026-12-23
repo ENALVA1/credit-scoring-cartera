@@ -1,33 +1,96 @@
 # Credit Scoring y Riesgo de Cartera Hipotecaria
 
-Sistema *end-to-end* de **probabilidad de default (PD), scorecard, pérdida esperada y capital económico** sobre préstamos hipotecarios reales de Freddie Mac. Cubre el ciclo completo de un área de riesgo de crédito: datos → feature store en SQL → modelo validado → scorecard para el comité → simulación Monte Carlo de pérdidas → dashboard de monitoreo.
+> **¿A quién debe prestarle un banco y cuánto dinero debe guardar por si muchos clientes dejan de pagar?**
+> Este proyecto responde esas dos preguntas con datos reales de 100 000 hipotecas de Estados Unidos.
 
-## Resumen ejecutivo
+## Qué construí
 
-**Problema.** Un banco necesita decidir a quién prestar, cuánto puede perder su cartera en un año normal (pérdida esperada) y cuánto capital debe reservar para un año muy malo (pérdida inesperada).
+- **Un modelo que predice quién podría dejar de pagar.** A cada cliente le asigna una probabilidad de no pagar en los próximos 12 meses.
+- **Una tabla de puntos, como un examen.** Cada característica del cliente suma puntos. Más puntos significa menos riesgo, y por debajo de 580 puntos el préstamo se rechaza. Está en Excel, lista para que un comité de crédito la use sin programar.
+- **Un simulador de años malos.** Imagina 50 000 futuros posibles de la economía y calcula cuánto perdería el banco en cada uno.
+- **Un tablero de control en Power BI** para vigilar que el modelo siga funcionando bien con el tiempo.
 
-**Solución.**
-- Un modelo de PD (regresión logística sobre WOE) entrenado con la cosecha 2023 y validado *out-of-time* con la cosecha 2024.
-- Un scorecard de puntos con su punto de corte económico, en Excel listo para el comité.
-- Una simulación Monte Carlo de pérdidas con correlación entre deudores (modelo de un factor de Vasicek, el de Basilea II/III).
-- Un dashboard en Power BI con un semáforo de estabilidad y calibración.
+## Resultados en una línea
 
-**Resultados (cartera 2024: 50 000 préstamos, 16 900 M USD de exposición).**
+| Pregunta | Respuesta |
+|---|---|
+| ¿El modelo distingue bien a los clientes riesgosos? | Al comparar dos clientes, uno que pagó y otro que no, **identifica al riesgoso 8 de cada 10 veces**. Lo probé con un año de datos que el modelo nunca vio. |
+| ¿Sigue funcionando con clientes nuevos? | Sí. Su rendimiento cae solo un 4 % de un año al siguiente. |
+| ¿Cuánto se espera perder en un año normal? | **20 millones de USD** de una cartera de 16 900 millones (0.12 %). |
+| ¿Y en un año muy malo, de esos que pasan 1 vez cada 1000 años? | Hasta **228 millones de USD**. El banco debe tener un colchón de **207 millones**. |
+| ¿Por qué tanto más? | Porque en una crisis los clientes fallan **juntos**. Si cada cliente fuera independiente, el colchón sería **30 veces menor**. |
+
+## La historia en 5 pasos
+
+### 1. Ordenar los datos · *SQL*
+Partí de dos archivos públicos de Freddie Mac: los datos de cada hipoteca al otorgarse y su historial de pagos mes a mes (2.4 millones de registros). Con SQL los limpié y armé una tabla por cliente con su perfil (puntaje de crédito, deuda frente a ingresos, cuánto del valor de la casa se financió) y si dejó de pagar o no.
+
+![Cómo cambia el riesgo según cada variable](reports/figures/04_woe_top_variables.png)
+
+### 2. Entrenar y validar el modelo · *Python y machine learning*
+Entrené el modelo con las hipotecas de 2023 y lo examiné con las de 2024, como un examen con preguntas nuevas. Usa solo 4 datos del cliente: su puntaje de crédito, cuánto de la casa financió, cuánto de su ingreso se va en deudas y si hay uno o varios deudores. También probé un modelo más complejo (LightGBM) y no fue mejor, así que me quedé con el simple, que se puede explicar.
+
+![Curva ROC y KS: qué tan bien separa el modelo a buenos y malos pagadores](reports/figures/05_roc_ks.png)
+
+### 3. Convertirlo en una herramienta de negocio · *Excel*
+Traduje el modelo a una tabla de puntos y elegí el punto de corte que **más ganancia** deja al banco: 580 puntos. El corte que recomiendan los libros (el de máxima separación estadística) habría rechazado a demasiada gente buena y costado unos 35 millones. El Excel calcula, para cualquier cliente, su puntaje, su riesgo, la decisión y la ganancia esperada.
+
+![Ganancia esperada según cuántos clientes se aprueban](reports/figures/06_utilidad_vs_aprobacion.png)
+
+### 4. Simular años malos · *Monte Carlo*
+Simulé 50 000 escenarios de la economía. En cada uno, una "marea" común (la economía) sube o baja el riesgo de todos a la vez, y luego se sortea quién no paga. Así se ve la cola de la distribución: los años raros pero muy costosos. El resultado coincide con la fórmula que usan los reguladores bancarios (Basilea): 207 frente a 201 millones.
+
+![Distribución simulada de pérdidas de la cartera](reports/figures/07_distribucion_perdidas.png)
+
+### 5. Vigilarlo en el tiempo · *Power BI*
+El tablero resume la cartera, permite mover el punto de corte y ver su efecto, muestra las pérdidas simuladas y alerta con un semáforo si el modelo empieza a fallar en algún grupo de clientes.
+
+![Página de resumen del dashboard](reports/figures/dashboard/1_resumen.png)
+
+## Lo que encontré
+
+1. **Un grupo de clientes empezó a fallar el doble de lo previsto.** En general el modelo acierta: en 2024 esperaba 285 impagos y hubo 286. Pero en un grupo, los hogares con **dos o más deudores y puntaje de crédito bajo**, hubo 62 impagos donde esperaba 31.
+   - Revisé si era un error de datos: un cambio en cómo se registra la información, un mes raro, un desastre natural, un banco concreto. No lo era.
+   - Es un cambio real de comportamiento, así que propuse **vigilarlo con un semáforo** antes de rehacer el modelo, y rehacerlo si se repite en 2025.
+2. **Los datos oficiales no coincidían con su propio manual.** El manual describe 32 columnas, pero el archivo trae 31 (y el de pagos, 35). Si no lo hubiera revisado, las columnas se habrían desplazado sin que nadie lo notara.
+3. **Más complejo no es mejor.** El modelo de machine learning más sofisticado empató con el simple. Ganó el simple, porque se puede explicar a un comité y a un regulador.
+
+## Mini glosario
+
+| Término | En una frase |
+|---|---|
+| **Default (impago)** | El cliente lleva 3 meses o más sin pagar, o el préstamo se cerró con pérdida. |
+| **PD (probabilidad de default)** | La probabilidad de que un cliente no pague en los próximos 12 meses. Es como el pronóstico de lluvia, pero para impagos. |
+| **Gini / AUC** | Qué tan bien ordena el modelo de más a menos riesgoso. 0.5 es tirar una moneda; 1 es perfecto. Aquí: AUC 0.81. |
+| **KS** | La máxima separación entre las curvas de buenos y malos pagadores. Cuanto más alto, mejor. |
+| **PSI** | Mide si los clientes de hoy se parecen a los del año en que se entrenó el modelo. Menos de 0.10 significa estable; aquí, 0.009. |
+| **Pérdida esperada** | Lo que se pierde en un año normal, en promedio. Es un costo del negocio, como el desgaste de una máquina. |
+| **VaR 99.9 %** | La pérdida de un año muy malo: solo 1 de cada 1000 años sería peor. |
+| **Capital económico** | El colchón para ese año muy malo: VaR menos la pérdida esperada. |
+
+---
+
+## Para el lector técnico
+
+### Métricas
+
+Cartera 2024: 50 000 préstamos, 16 900 M USD de exposición.
 
 | Métrica | Valor |
 |---|---|
 | Gini out-of-time (IC 95 % bootstrap) | **0.627** [0.584 – 0.674] (entrenamiento 0.654) |
-| KS out-of-time | **0.505** |
-| AUC out-of-time | 0.814 |
-| PSI del score 2023 → 2024 | 0.009 (estable) |
-| Calibración global 2024 | O/E = 1.00 (286 defaults observados frente a 285.5 esperados) |
-| Scorecard | PDO 20, score 600 = odds 50:1, corte **580** (aprobación 98.6 %) |
-| Pérdida esperada (EL) a 12 meses | **20.4 M USD** |
-| VaR 99.9 % | **227.8 M USD** |
-| Capital económico (VaR 99.9 − EL) | **207.4 M USD** (1.23 % de la EAD), frente a 201.3 M con la fórmula IRB de Basilea |
-| Efecto de la correlación | sin correlación el capital sería 6.9 M: **30 veces menos** |
+| KS out-of-time | **0.505** (entrenamiento 0.511) |
+| AUC out-of-time | 0.814 (entrenamiento 0.827) |
+| PSI del score 2023 → 2024 | 0.009 |
+| Calibración global 2024 | O/E = 1.00 (286 observados frente a 285.5 esperados) |
+| Scorecard | PDO 20, score 600 = odds 50:1, corte 580 (aprobación 98.6 %) |
+| Challenger LightGBM | Gini OOT 0.626; diferencia −0.001, IC [−0.017, 0.016] |
+| EL a 12 meses | 20.4 M USD |
+| VaR 99.9 % / Expected Shortfall 99.9 % | 227.8 M / 286.0 M USD |
+| Capital económico (VaR − EL) | 207.4 M USD (1.23 % de la EAD), frente a 201.3 M con la fórmula IRB |
+| Capital con defaults independientes | 6.9 M USD (30 veces menos) |
 
-## Arquitectura
+### Arquitectura
 
 ```mermaid
 flowchart LR
@@ -44,44 +107,20 @@ flowchart LR
     J --> I
 ```
 
-## Resultados por fase
+### Metodología
 
-### 1–2. Datos y feature store (SQL)
-- **Datos:** muestras de 50 000 préstamos por año de Freddie Mac, con 2.4 millones de registros mensuales de desempeño.
-- **Default:** 90+ días de atraso, o cierre con pérdida (zero balance code 02/03/09) en los primeros 12 meses.
-- **Feature store:** construido en DuckDB con SQL versionado (`sql/`). Incluye bandas de riesgo, *spread* de tasa frente a la cosecha, segunda hipoteca y concentración por estado.
-
-### 3. Modelo de PD
+- **Variable objetivo:** 90+ días de atraso, o cierre con pérdida (zero balance code 02/03/09), en los primeros 12 meses. Entrenamiento con la cosecha 2023 y prueba *out-of-time* con 2024.
+- **Feature store:** en DuckDB con SQL versionado (`sql/`). Incluye bandas de riesgo, *spread* de tasa frente a la cosecha, segunda hipoteca y concentración por estado.
 - **Selección de variables:** WOE/IV con binning monótono; se descartan variables por IV, PSI y correlación.
-- **Modelo final:** 4 variables con coeficientes de signo coherente: FICO, CLTV, DTI y número de deudores.
-- **Discriminación:** Gini 0.654 → 0.627 out-of-time, una caída de solo el 4 % relativo.
-
-![Curva ROC y estadístico KS](reports/figures/05_roc_ks.png)
-
-### 4. Challenger y punto de corte
-- **Challenger:** un LightGBM con SHAP **empata** out-of-time con la regresión logística (Gini 0.626 frente a 0.627; diferencia −0.001, IC [−0.017, 0.016]). Su Gini de 0.753 en entrenamiento era sobreajuste. Se queda la logística, que es interpretable y regulatoriamente más simple.
-- **Punto de corte:** el óptimo económico (utilidad = margen − pérdida esperada) es **580**. El corte "de libro" en el punto de máximo KS (640) destruiría unos **35 M USD** de utilidad.
-
-![Utilidad esperada según la tasa de aprobación](reports/figures/06_utilidad_vs_aprobacion.png)
-
-### 5. LGD y Monte Carlo de pérdidas
-- **LGD empírica:** 18 % con 39 cierres con pérdida. Se usa una LGD de diseño conservadora del 25 %.
-- **Simulación:** 50 000 escenarios de un modelo de un factor (Vasicek, ρ = 0.15). Cada escenario sortea un "estado de la economía" común y, condicionado a él, los defaults de los 50 000 préstamos.
-- **Resultados:** EL 20.4 M; VaR 99.9 % de 227.8 M; Expected Shortfall de 286.0 M. El capital simulado (207.4 M) valida la fórmula IRB de Basilea (201.3 M).
-- **Lección clave:** con defaults independientes la ley de los grandes números aplana la distribución y el capital sería 30 veces menor. La correlación es la que crea la cola pesada.
-
-![Distribución simulada de pérdidas de la cartera](reports/figures/07_distribucion_perdidas.png)
-
-### 6. Scorecard en Excel
-`excel/scorecard_comite.xlsx` incluye:
-- parámetros editables;
-- la tabla de puntos;
-- un evaluador de clientes (score, PD, decisión, EL y utilidad);
-- la sensibilidad del corte;
-- una hoja de validación: 20 clientes sintéticos cuyo score de Excel coincide con el de Python con diferencia 0. Está verificado recalculando el libro en Excel.
-
-### 7. Dashboard de monitoreo (Power BI)
-Tiene cinco páginas: resumen de cartera, simulador de corte, pérdidas Monte Carlo, segmentos y salud del modelo (PSI, Gini, calibración por decil y por segmento). Los datos los genera `src/exportar_powerbi.py` y el paso a paso está en [`powerbi/GUIA_DASHBOARD.md`](powerbi/GUIA_DASHBOARD.md).
+- **Modelo:** regresión logística sobre WOE con 4 variables (FICO, CLTV, DTI, número de deudores), todas con signo coherente. El challenger LightGBM se interpreta con SHAP.
+- **Scorecard:** puntos = Offset/n − Factor·(α/n + β·WOE), redondeados. El corte se elige maximizando la utilidad esperada (margen 1 %, LGD de diseño 25 %), no el KS.
+- **LGD:** empírica de 18 % con 39 cierres con pérdida; para el diseño se usa 25 %.
+- **Monte Carlo:** modelo de un factor (Vasicek), ρ = 0.15 y 50 000 escenarios. PD condicional = Φ((Φ⁻¹(PD) − √ρ·Z)/√(1−ρ)). Incluye convergencia y sensibilidad a ρ.
+- **Diagnóstico de calibración** (notebook 08):
+  - **Pruebas:** p-valores exactos (Poisson-binomial), Hosmer-Lemeshow, corrección de Bonferroni y por "look-elsewhere" simulada.
+  - **Descomposición por segmento:** el segmento 2+ deudores × FICO < 700 da O/E 2.00 y z 5.61 en 2024, cuando en 2023 daba O/E 1.18.
+  - **Revisión de datos:** se compararon la codificación, la mezcla de clientes, los meses, los estados, los vendedores, los servicers, las marcas de desastre y los programas de asistencia, y se descartó un artefacto.
+  - **Monitoreo:** `monitoreo_deudores_fico.csv`, semáforo por |z|.
 
 | Resumen | Simulador de corte |
 |---|---|
@@ -91,35 +130,18 @@ Tiene cinco páginas: resumen de cartera, simulador de corte, pérdidas Monte Ca
 
 ![Salud del modelo](reports/figures/dashboard/5_salud_modelo.png)
 
-## Hallazgos de validación
+### Limitaciones
 
-Estos hallazgos se documentan tal como salieron, porque detectarlos es parte del trabajo de un validador.
-
-1. **El archivo no coincide con su diccionario.** El diccionario oficial describe 32 campos de originación, pero la muestra trae 31 (falta `servicer_name`). El archivo de desempeño trae 35. Leerlo con el esquema del diccionario habría desplazado columnas en silencio, así que se detectó y se corrigió con validaciones de forma.
-2. **Un modelo más complejo no siempre gana.** El LightGBM no mejora a la logística fuera de muestra.
-3. **El corte por KS no es el corte de negocio.** Maximizar KS rechaza demasiado y destruye utilidad. El corte debe salir de la economía del producto.
-4. **Drift en un segmento: 2+ deudores con FICO < 700.**
-   - **El hallazgo.** La calibración global de 2024 es perfecta (O/E 1.00), pero el decil 8 queda corto: 49 defaults frente a 32 esperados (z = 2.98). Hosmer-Lemeshow da p = 0.003. Corrigiendo por mirar 10 deciles a la vez, la significancia baja a p ≈ 0.05.
-   - **El origen.** El exceso viene de un segmento: **2 o más deudores con FICO < 700**, con **62 defaults frente a 31 esperados (O/E 2.0, z = 5.6)** en 2024, cuando en 2023 estaba calibrado (O/E 1.18). Si se recalibrara, la EL subiría un 12 % (+2.5 M).
-   - **La revisión de datos** (notebook 08, sección 7) **descartó un artefacto:**
-     - la codificación de `number_of_borrowers` no cambió;
-     - la mezcla de FICO, CLTV y DTI del segmento es prácticamente igual;
-     - el exceso no se concentra en un mes, un estado, un vendedor, un servicer ni en marcas de desastre o moratoria.
-   - **Conclusión:** es un *drift* real de comportamiento, una interacción deudores × FICO que el modelo no tiene.
-   - **Decisión:** monitorear sin cambiar el modelo, con un semáforo por segmento en el dashboard (`monitoreo_deudores_fico.csv`). Si la cosecha 2025 lo confirma, toca re-desarrollar con esa interacción.
-
-## Limitaciones
-
-- **El segmento descrito arriba** está mal calibrado en 2024 y solo se monitorea, no se corrige.
-- **El corte de 580 gana poco:** frente a aprobar a todos, la ganancia es de solo ~0.7 M USD (148.4 M frente a 147.7 M). En una cartera *prime* como esta, el scorecard vale más para fijar precio y provisiones que para rechazar.
+- **El segmento 2+ deudores × FICO < 700** está mal calibrado en 2024. Si se recalibrara, la EL subiría un 12 % (+2.5 M). Por ahora solo se monitorea.
+- **El corte de 580 gana poco:** frente a aprobar a todos, la ganancia es de solo ~0.7 M USD (148.4 M frente a 147.7 M). En una cartera *prime*, el scorecard aporta más al precio y a las provisiones que al rechazo.
 - **LGD empírica con solo 39 casos:** la incertidumbre es grande y por eso se usa una LGD de diseño del 25 %.
-- **No hay *reject inference*:** solo se observan préstamos aprobados, así que el modelo nunca vio a los rechazados por Freddie Mac.
+- **No hay *reject inference*:** solo se observan préstamos aprobados.
 - **Horizonte de 12 meses:** la cosecha 2024 aún no completa su ventana de observación.
-- **EAD constante:** se usa el saldo original sin amortización ni prepago.
-- **ρ de Basilea no estimada:** la correlación de 0.15 es la regulatoria para hipotecas y no está calibrada con datos propios. El capital es muy sensible a ella (ver `reports/figures/07_sensibilidad_rho.png`).
-- **Muestra de 50 000 préstamos por año:** las cifras de pérdida en USD corresponden a esa muestra, no a la cartera completa de Freddie Mac.
+- **EAD constante:** se usa el saldo original, sin amortización ni prepago.
+- **ρ de Basilea no estimada:** la correlación de 0.15 es la regulatoria y no está calibrada con datos propios. El capital es muy sensible a ella (`reports/figures/07_sensibilidad_rho.png`).
+- **Muestra de 50 000 préstamos por año:** las cifras en USD corresponden a esa muestra, no a la cartera completa de Freddie Mac.
 
-## Cómo reproducir
+### Cómo reproducir
 
 1. **Obtén los datos.** Regístrate gratis en el [Single-Family Loan-Level Dataset de Freddie Mac](https://www.freddiemac.com/research/datasets/sf-loanlevel-dataset) y descarga las muestras anuales de 2023 y 2024.
    - Colócalas en `data/raw/` como `sample_orig_AAAA.txt` (originación) y `sample_perf_AAAA.txt` (desempeño mensual; en la descarga se llama `sample_svcg_AAAA.txt`).
@@ -137,30 +159,30 @@ Estos hallazgos se documentan tal como salieron, porque detectarlos es parte del
    python -m src.exportar_powerbi    # powerbi/data/*.csv (luego sigue powerbi/GUIA_DASHBOARD.md)
    ```
 
-## Estructura del repositorio
+### Estructura del repositorio
 
 ```
 sql/                  limpieza y feature store (DuckDB)
 src/                  código reutilizable: lectura, WOE, métricas, scorecard, Monte Carlo, exportadores
 notebooks/            01–08: exploración → objetivo → features → WOE/IV → modelo → challenger/corte → Monte Carlo → diagnóstico
 models/               bins WOE, modelo logístico, challenger, scorecard y resumen de métricas
-excel/                scorecard para el comité (con validación Excel = Python)
+excel/                scorecard para el comité (validado: Excel = Python en 20 clientes sintéticos)
 powerbi/              guía del dashboard (los CSV y el .pbix no se versionan)
 reports/figures/      gráficos de validación y capturas del dashboard
 docs/                 diccionario de datos
-data/processed/       solo el resumen agregado del Monte Carlo (los datos a nivel préstamo no se versionan)
+data/processed/       solo el resumen agregado del Monte Carlo
 ```
 
-## Datos y términos de uso
+### Datos y términos de uso
 
 Los datos provienen del **Single-Family Loan-Level Dataset de Freddie Mac** y se usan con fines **no comerciales** y educativos. Siguiendo sus términos, este repositorio **no redistribuye los datos**: no incluye archivos crudos ni procesados a nivel préstamo, identificadores de préstamo ni filas del dataset. Solo publica resultados agregados, gráficos y modelos de los que no se puede reconstruir el dataset. Para reproducir el trabajo, descarga los datos directamente de Freddie Mac. Este proyecto no está afiliado a Freddie Mac ni cuenta con su respaldo.
 
-## Stack
+### Stack
 
 Python (pandas, NumPy, SciPy, scikit-learn, LightGBM, SHAP, Matplotlib) · DuckDB/SQL · Jupyter · Excel (openpyxl) · Power BI (DAX) · Git
 
 ## Autor
 
-**Angelo Enzo Alvarez Espinoza**, estudiante de Física en la Universidad Nacional Mayor de San Marcos (UNMSM). Mi experiencia en simulación computacional y métodos Monte Carlo (dinámica molecular con LAMMPS/OVITO) es la base del módulo de pérdidas de cartera.
+**Angelo Enzo Alvarez Espinoza**, estudiante de Física en la Universidad Nacional Mayor de San Marcos (UNMSM). Vengo de la simulación computacional: uso métodos Monte Carlo en dinámica molecular (LAMMPS/OVITO), y esa experiencia es la base del simulador de pérdidas de este proyecto.
 
 LinkedIn: [Angelo Alvarez Espinoza](https://www.linkedin.com/in/angelo-alvarez-espinoza) · GitHub: [ENALVA1](https://github.com/ENALVA1)
